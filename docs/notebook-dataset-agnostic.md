@@ -167,6 +167,7 @@ Fakta dari `adaptive_fusion.ipynb` / `conditional_fusion.ipynb` (proyek conditio
   `search` (pakai hyperparameter tetap di atas); signal kita = GMM pada embedding (bukan φ) — itu inti
   perbandingannya.
 - Skrip laporan khusus Amazon (`laporan_*.py`) **tidak** dipakai notebook; tampilan cukup helper kecil di atas `summarize` + JSON per seed.
+- **Colab**: `configs/byoe/mosei_colab.yaml` menulis artefak ke Google Drive lewat `base:` (bukan disk VM yang sementara); flag `--base` menimpanya.
 - Script referensi dari proyek lain (mis. `tier0_shift.py`) ditaruh di luar lint (lihat `pyproject.toml`).
 
 ### 9a. Angka referensi MOSEI (dari output notebook yang disimpan)

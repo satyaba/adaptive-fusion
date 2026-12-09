@@ -1,8 +1,9 @@
 # BYOE MOSEI untuk Google Colab: fitur/label dibaca dari Google Drive (path diketahui dari
-# adaptive_fusion.ipynb). Artefak run ditulis ke folder lokal Colab (runs/mosei).
+# adaptive_fusion.ipynb). Artefak run ditulis ke Google Drive agar persisten (runtime Colab
+# sementara). Ganti base bila ingin folder lain; --base di CLI menimpanya.
 # Pakai: %cd /content/adaptive-fusion && !python scripts/run_byoe.py --config configs/byoe/mosei_colab.yaml
 dataset_id: mosei
-base: runs/mosei
+base: /content/drive/MyDrive/Magister/DataMining/adaptive_fusion_runs/mosei
 
 features:
   text:
