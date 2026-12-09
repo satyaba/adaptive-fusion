@@ -110,6 +110,7 @@ docs/konteks-notebook.md   ringkasan notebook Fase 1 (data, 3 fusion, analisis p
 docs/spec-gmm-router.md    spesifikasi GMM router + tugas T1–T7 (/gmm-router T<n>)
 docs/SOURCES.md            sumber rujukan template ini
 configs/                   pengaturan data & eksperimen
+notebooks/                 notebook dataset-agnostik (BYOE): notebooks/dataset_agnostic_gmm_router.ipynb
 data/raw/                  data asli (jangan diubah, tidak masuk git)
 data/processed/            data hasil olahan (tidak masuk git)
 src/adaptive_fusion/       kode program

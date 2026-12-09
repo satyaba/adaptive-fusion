@@ -1,5 +1,8 @@
 """Amazon Reviews 2023 (Appliances): embedding cache dari notebook Fase 1 → dataset + split.
 
+Salah satu adapter loader di atas kontrak netral ``data/base.py``. Tipe inti (``MultimodalData``,
+``Split``, fungsi split) diimpor ulang di sini agar impor lama tetap jalan.
+
 Dua ruang indeks (spec §4):
 - *indeks terfilter* ``0..n_valid-1``: posisi setelah mask valid, dipakai untuk akses fitur & split;
 - *indeks sumber* ``source_row``: nomor baris di ``appliances.csv`` (kolom ``subset_idx`` notebook).
@@ -14,7 +17,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import json
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,9 +25,34 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import yaml
-from sklearn.model_selection import train_test_split
 
+from adaptive_fusion.data.base import (
+    DevSplit,
+    MultimodalData,
+    Split,
+    check_split,
+    load_split,
+    make_split,
+    save_split,
+)
 from adaptive_fusion.utils.artifacts import ArtifactError, sha256_file, sha256_json
+
+# Impor ulang (re-export) untuk kompatibilitas impor lama, mis.
+# ``from adaptive_fusion.data.amazon import MultimodalData, Split, make_split``.
+__all__ = [
+    "DataConfig",
+    "DevSplit",
+    "MultimodalData",
+    "Split",
+    "check_split",
+    "extract_from_zip",
+    "load_amazon",
+    "load_split",
+    "main",
+    "make_split",
+    "prepare",
+    "save_split",
+]
 
 
 @dataclass(frozen=True)
@@ -73,45 +100,6 @@ class DataConfig:
         return {"seed": self.split_seed, "test_size": self.test_size, "val_size": self.val_size}
 
 
-@dataclass(frozen=True)
-class MultimodalData:
-    dataset_id: str
-    features: dict[str, np.ndarray]  # nama modalitas -> [n_valid, dim] float32
-    y: np.ndarray  # [n_valid] int64
-    source_row: np.ndarray  # [n_valid] int64, indeks baris di CSV sumber
-    source_fingerprint: str
-
-    @property
-    def n(self) -> int:
-        return len(self.y)
-
-    @property
-    def n_classes(self) -> int:
-        return max(int(self.y.max()) + 1, 2)
-
-    @property
-    def input_dims(self) -> dict[str, int]:
-        return {name: arr.shape[1] for name, arr in self.features.items()}
-
-
-@dataclass(frozen=True)
-class DevSplit:
-    """Train + val saja. Tahap T3–T6 hanya menerima objek ini, jadi tidak bisa menyentuh test."""
-
-    train: np.ndarray
-    val: np.ndarray
-
-
-@dataclass(frozen=True)
-class Split:
-    train: np.ndarray
-    val: np.ndarray
-    test: np.ndarray
-
-    def dev(self) -> DevSplit:
-        return DevSplit(train=self.train, val=self.val)
-
-
 def load_amazon(cfg: DataConfig) -> MultimodalData:
     """Baca CSV subset + embedding cache, buang baris yang embedding-nya tidak finite."""
     csv_path = cfg.raw_dir / cfg.subset_csv
@@ -155,68 +143,6 @@ def load_amazon(cfg: DataConfig) -> MultimodalData:
         source_row=source_row,
         source_fingerprint=sha256_json(hashes),
     )
-
-
-def make_split(y: np.ndarray, seed: int, test_size: float, val_size: float) -> Split:
-    """Reproduksi persis urutan pemanggilan ``train_test_split`` di notebook (stratified)."""
-    idx = np.arange(len(y))
-    idx_train, idx_test, y_train, _ = train_test_split(
-        idx, y, test_size=test_size, random_state=seed, stratify=y
-    )
-    idx_train, idx_val, _, _ = train_test_split(
-        idx_train, y_train, test_size=val_size, random_state=seed, stratify=y_train
-    )
-    return Split(
-        train=np.asarray(idx_train, dtype=np.int64),
-        val=np.asarray(idx_val, dtype=np.int64),
-        test=np.asarray(idx_test, dtype=np.int64),
-    )
-
-
-def save_split(split: Split, data: MultimodalData, params: dict[str, Any], path: Path) -> str:
-    """Simpan split + pemetaan source_row + fingerprint. Mengembalikan SHA256 file."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "dataset_id": data.dataset_id,
-        "source_fingerprint": data.source_fingerprint,
-        "params": params,
-        "n_valid": data.n,
-        "source_row": data.source_row.tolist(),
-        "train": split.train.tolist(),
-        "val": split.val.tolist(),
-        "test": split.test.tolist(),
-    }
-    path.write_text(json.dumps(payload))
-    return sha256_file(path)
-
-
-def load_split(path: Path, data: MultimodalData) -> tuple[Split, str]:
-    """Baca split.json dan tolak jika dataset/fingerprint/pemetaan tidak cocok dengan data."""
-    payload = json.loads(path.read_text())
-    if payload["dataset_id"] != data.dataset_id:
-        raise ArtifactError(
-            f"split untuk dataset '{payload['dataset_id']}', bukan '{data.dataset_id}'"
-        )
-    if payload["source_fingerprint"] != data.source_fingerprint:
-        raise ArtifactError("fingerprint sumber berubah sejak split dibuat")
-    if payload["source_row"] != data.source_row.tolist():
-        raise ArtifactError("pemetaan valid -> source_row tidak cocok")
-    split = Split(
-        train=np.asarray(payload["train"], dtype=np.int64),
-        val=np.asarray(payload["val"], dtype=np.int64),
-        test=np.asarray(payload["test"], dtype=np.int64),
-    )
-    check_split(split, data.n)
-    return split, sha256_file(path)
-
-
-def check_split(split: Split, n: int) -> None:
-    parts = [split.train, split.val, split.test]
-    joined = np.concatenate(parts)
-    if len(np.unique(joined)) != len(joined):
-        raise ValueError("ada indeks yang muncul di lebih dari satu split")
-    if len(joined) != n or joined.min() < 0 or joined.max() >= n:
-        raise ValueError("split tidak menutup tepat semua sampel valid")
 
 
 def prepare(cfg: DataConfig) -> tuple[MultimodalData, Split, str]:

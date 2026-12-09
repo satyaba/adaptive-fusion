@@ -29,6 +29,9 @@ class TrainConfig:
     lr: float = 1e-3
     weight_decay: float = 1e-4
     patience: int = 300
+    # Sumber query untuk cross_attn. None → sumber pertama hasil urut (alfabetis, perilaku lama).
+    # Untuk BYOE (mis. MOSEI) set eksplisit supaya query bukan kebetulan modalitas pertama.
+    cross_attn_query_source: str | None = None
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> TrainConfig:
@@ -45,6 +48,8 @@ class TrainConfig:
         kwargs: dict[str, Any] = {"d_branch": self.d_branch}
         if method == "cross_attn":
             kwargs["n_heads"] = self.n_heads
+            if self.cross_attn_query_source is not None:
+                kwargs["query_source"] = self.cross_attn_query_source
         return kwargs
 
 

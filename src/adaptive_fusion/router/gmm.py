@@ -1,13 +1,21 @@
-"""Fitur router: StandardScaler → PCA → GaussianMixture, semuanya di-fit di train (D2)."""
+"""Fitur router GMM: StandardScaler → PCA → GaussianMixture, semuanya di-fit di train (D2).
+
+Terdaftar sebagai featurizer ``gmm`` di ``router/featurizers.py``.
+"""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from itertools import product
+from typing import Any
 
 import numpy as np
 from sklearn.decomposition import PCA
 from sklearn.mixture import GaussianMixture
 from sklearn.preprocessing import StandardScaler
+
+from adaptive_fusion.router.featurizers import RouterFeaturizer, register_featurizer
 
 
 @dataclass(frozen=True, order=True)
@@ -24,22 +32,37 @@ def stack_modalities(features: dict[str, np.ndarray], idx: np.ndarray) -> np.nda
     )
 
 
-class GMMFeaturizer:
+def gmm_grid(cfg: Mapping[str, Any]) -> list[GMMConfig]:
+    """Grid konfigurasi GMM; kovarians ``full`` hanya untuk PCA ≤ ``full_max_pca_dim``."""
+    grid = [
+        GMMConfig(pca_dim=int(p), covariance_type=str(c), n_components=int(k))
+        for p, c, k in product(cfg["pca_dims"], cfg["covariance_types"], cfg["n_components"])
+        if not (c == "full" and int(p) > int(cfg["full_max_pca_dim"]))
+    ]
+    return sorted(grid)
+
+
+@register_featurizer("gmm")
+class GMMFeaturizer(RouterFeaturizer):
     """Scaler wajib: norma embedding image (DINOv2 ≈ 46) jauh lebih besar dari text (BGE = 1)."""
 
     def __init__(
-        self,
-        cfg: GMMConfig,
-        seed: int,
-        n_init: int = 1,
-        max_iter: int = 200,
-        reg_covar: float = 1e-6,
+        self, cfg: GMMConfig, seed: int, opts: Mapping[str, Any] | None = None
     ) -> None:
+        super().__init__(cfg, seed, opts)
         self.cfg = cfg
-        self.seed = seed
-        self.n_init = n_init
-        self.max_iter = max_iter
-        self.reg_covar = reg_covar
+
+    @classmethod
+    def grid(cls, block: Mapping[str, Any]) -> list[GMMConfig]:
+        return gmm_grid(block)
+
+    @classmethod
+    def tie_key(cls, spec: GMMConfig) -> tuple:
+        return (spec.n_components,)
+
+    @property
+    def n_features(self) -> int:
+        return self.cfg.n_components
 
     def fit(self, x_train: np.ndarray) -> GMMFeaturizer:
         if not np.isfinite(x_train).all():
@@ -51,9 +74,9 @@ class GMMFeaturizer:
         self.gmm_ = GaussianMixture(
             n_components=self.cfg.n_components,
             covariance_type=self.cfg.covariance_type,
-            n_init=self.n_init,
-            max_iter=self.max_iter,
-            reg_covar=self.reg_covar,
+            n_init=int(self.opts.get("n_init", 1)),
+            max_iter=int(self.opts.get("max_iter", 200)),
+            reg_covar=float(self.opts.get("reg_covar", 1e-6)),
             random_state=self.seed,
         ).fit(self.pca_.transform(z))
         return self
@@ -62,3 +85,6 @@ class GMMFeaturizer:
         """Posterior ``P(k | x)`` berbentuk ``[n, K]`` (tiap baris berjumlah 1)."""
         z = self.pca_.transform(self.scaler_.transform(x))
         return self.gmm_.predict_proba(z).astype(np.float32)
+
+
+__all__ = ["GMMConfig", "GMMFeaturizer", "gmm_grid", "stack_modalities"]

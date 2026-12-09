@@ -23,6 +23,18 @@ training:
   weight_decay: 0.0001
   patience: 300
 
+# P1 (opsional): training-hyperparameter search. Tiap entri `grid` digabung di atas `fixed`,
+# lalu tiap metode memilih kandidat dengan kriteria terbaik di val (val_loss | val_acc).
+# Tanpa blok `search` ini, semua metode memakai `training` di atas (perilaku lama).
+# search:
+#   training:
+#     criterion: val_loss
+#     fixed: {epochs: 300, patience: 300, batch_size: 128, weight_decay: 0.0001, n_heads: 4}
+#     grid:
+#       - {d_branch: 256, d_fusion: 256, hidden: 256, lr: 0.001}
+#       - {d_branch: 512, d_fusion: 512, hidden: 256, lr: 0.001}
+#       - {d_branch: 512, d_fusion: 512, hidden: 512, lr: 0.0005}
+
 oof:
   n_folds: 5
   inner_val_size: 0.2      # inner-val per fold untuk seleksi checkpoint (spec §5)
@@ -37,6 +49,10 @@ gmm:
   reg_covar: 1.0e-6
 
 router:
+  # P2: jenis sinyal routing (featurizers) dan head (heads). Default [gmm] / [mlp]. Blok config
+  # untuk kind tambahan diletakkan di kunci bernama kind (mis. router.<kind>).
+  featurizers: [gmm]
+  heads: [mlp]
   hidden: [16, 32]
   class_weight: [none, balanced]
   dropout: 0.1

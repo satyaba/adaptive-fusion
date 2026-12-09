@@ -16,6 +16,13 @@ data/raw/*
 data/processed/*
 datasets/
 checkpoints/
+# Artefak run notebook/BYOE (runs/<dataset_id>) dan log runner
+runs/
+runs_*.log
+# Referensi proyek lain (MOSEI) — jangan di-commit
+/adaptive_fusion.ipynb
+/conditional_fusion.ipynb
+/tier0_shift.py
 # CSV per-sampel notebook dihitung di TEST; jangan di-commit
 /appliances_fusion_persample*.csv
 !data/**/.gitkeep

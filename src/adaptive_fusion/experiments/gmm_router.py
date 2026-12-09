@@ -21,36 +21,55 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import fcntl
 import functools
 import json
 import pickle
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+try:  # POSIX; Windows memakai msvcrt (lihat _acquire_lock)
+    import fcntl
+except ImportError:  # pragma: no cover - platform Windows
+    fcntl = None
 
 import numpy as np
 import torch
 import yaml
 from sklearn.model_selection import StratifiedKFold, train_test_split
 
-from adaptive_fusion.data.amazon import DataConfig, DevSplit, MultimodalData, Split, prepare
-from adaptive_fusion.router.gmm import GMMConfig, GMMFeaturizer, stack_modalities
+from adaptive_fusion.data.amazon import DataConfig, prepare
+from adaptive_fusion.data.base import (
+    DevSplit,
+    MultimodalData,
+    Split,
+    check_split,
+    load_split,
+    make_split,
+    save_split,
+)
+from adaptive_fusion.router.featurizers import (
+    FEATURIZER_REGISTRY,
+    FeaturizerCandidate,
+    RouterFeaturizer,
+    build_featurizer,
+)
+from adaptive_fusion.router.gmm import stack_modalities
+from adaptive_fusion.router.heads import HEAD_REGISTRY, HeadCandidate
 from adaptive_fusion.router.labels import FUSION_METHODS, router_labels, true_class_confidence
 from adaptive_fusion.router.metrics import classification_metrics, mcnemar_exact, select_per_sample
-from adaptive_fusion.router.mlp import RouterConfig, RouterMLP, predict_routes
+from adaptive_fusion.router.mlp import predict_routes
 from adaptive_fusion.router.selection import (
-    gmm_grid,
     independent_expectation,
     permutation_null,
     permutation_summary,
-    router_grid,
     run_selection,
 )
 from adaptive_fusion.train import (
     TrainConfig,
+    TrainedModel,
     build_model,
     predict_proba,
     resolve_device,
@@ -86,6 +105,7 @@ class ExperimentConfig:
     paths: dict[str, str]
     evaluation: dict[str, Any]
     data_config: str | None = None
+    search: dict[str, Any] | None = None
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> ExperimentConfig:
@@ -106,6 +126,7 @@ class ExperimentConfig:
             paths=dict(raw["paths"]),
             evaluation=dict(raw["evaluation"]),
             data_config=raw.get("data_config"),
+            search=raw.get("search"),
         )
 
     @classmethod
@@ -116,7 +137,8 @@ class ExperimentConfig:
         """Bagian config yang menentukan hasil tiap tahap (masuk ke ``config_sha256``)."""
         training = {"methods": list(self.methods), "training": self.training.to_dict()}
         if stage == "full":
-            return training
+            # search ikut masuk: mengubah grid training menghasilkan run_id baru.
+            return {**training, "search": self.search}
         if stage == "oof":
             return {**training, "oof": self.oof}
         if stage == "select":
@@ -239,19 +261,41 @@ def _run_lock(run_dir: Path):
     """Kunci eksklusif non-blocking per run (file ``.<run_id>.lock`` di samping direktori run).
 
     File kunci tidak pernah dihapus: menghapusnya memungkinkan dua proses mengunci inode berbeda
-    untuk run yang sama (REV-009). Hanya flock-nya yang dilepas.
+    untuk run yang sama (REV-009). Hanya kuncinya yang dilepas. POSIX memakai ``flock``; Windows
+    memakai ``msvcrt.locking`` (LOKAL tidak punya ``fcntl``).
     """
     lock_path = run_dir.parent / f".{run_dir.name}.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with open(lock_path, "w") as handle:
         try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as err:
+            _acquire_lock(handle)
+        except OSError as err:
             raise ArtifactError(f"run {run_dir.name} sedang dikerjakan proses lain") from err
         try:
             yield
         finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+            _release_lock(handle)
+
+
+def _acquire_lock(handle) -> None:  # noqa: ANN001 - file handle
+    """Kunci eksklusif non-blocking: POSIX flock, Windows msvcrt."""
+    if fcntl is not None:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return
+    import msvcrt  # pragma: no cover - platform Windows
+
+    handle.seek(0)
+    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)  # pragma: no cover
+
+
+def _release_lock(handle) -> None:  # noqa: ANN001 - file handle
+    if fcntl is not None:
+        fcntl.flock(handle, fcntl.LOCK_UN)
+        return
+    import msvcrt  # pragma: no cover - platform Windows
+
+    handle.seek(0)
+    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)  # pragma: no cover
 
 
 def _load_upstream(ctx: Context, stage: str, seed: int) -> dict[str, Any]:
@@ -308,10 +352,8 @@ def _same_checkpoints(a: dict[str, Any], b: dict[str, Any], methods: Sequence[st
             raise ArtifactError(f"{key}: hash berbeda antar tahap ({ha[:12]} vs {hb[:12]})")
 
 
-def _load_full_model(ctx: Context, path: Path, method: str) -> torch.nn.Module:
-    model = build_model(method, ctx.data.input_dims, ctx.cfg.training, ctx.data.n_classes).to(
-        ctx.device
-    )
+def _load_full_model(ctx: Context, path: Path, method: str, cfg: TrainConfig) -> torch.nn.Module:
+    model = build_model(method, ctx.data.input_dims, cfg, ctx.data.n_classes).to(ctx.device)
     model.load_state_dict(torch.load(path, map_location=ctx.device, weights_only=True))
     model.eval()
     return model
@@ -323,29 +365,140 @@ def _write_json(path: Path, payload: dict[str, Any]) -> Path:
     return path
 
 
+# --------------------------------------------------------------- T3a: training search (P1)
+
+
+def _training_search_settings(cfg: ExperimentConfig) -> dict[str, Any]:
+    block = (cfg.search or {}).get("training") or {}
+    criterion = block.get("criterion", "val_loss")
+    if criterion not in ("val_loss", "val_acc"):
+        raise ValueError(f"kriteria training search tidak dikenal: {criterion}")
+    return {"criterion": criterion}
+
+
+def _training_search_candidates(cfg: ExperimentConfig) -> list[TrainConfig]:
+    """Daftar kandidat TrainConfig = ``training`` digabung ``fixed`` lalu tiap entri ``grid``.
+
+    Di mulai dari ``cfg.training`` supaya field yang tidak disebut di ``fixed``/``grid``
+    (mis. ``cross_attn_query_source``, ``n_heads``) ikut terbawa ke kandidat terpilih.
+    """
+    block = (cfg.search or {}).get("training") or {}
+    grid = block.get("grid") or []
+    fixed = block.get("fixed") or {}
+    base = cfg.training.to_dict()
+    if not grid:
+        return [TrainConfig.from_dict({**base, **fixed})]
+    return [TrainConfig.from_dict({**base, **fixed, **cand}) for cand in grid]
+
+
+def _run_training_search(
+    ctx: Context, seed: int
+) -> tuple[dict[str, TrainConfig], dict[str, TrainedModel], dict[str, Any]]:
+    """Grid TrainConfig per metode, pilih terbaik di val (spec P1). Hanya train+val.
+
+    Tiap kandidat dilatih di seluruh train dan checkpoint-nya dipilih di val (resep Full yang
+    sama). Model pemenang dipakai langsung sebagai model Full, jadi tidak dilatih ulang.
+    """
+    dev = ctx.dev
+    y = ctx.data.y
+    criterion = _training_search_settings(ctx.cfg)["criterion"]
+    candidates = _training_search_candidates(ctx.cfg)
+    winners: dict[str, TrainConfig] = {}
+    trained: dict[str, TrainedModel] = {}
+    best_score: dict[str, float] = {}
+    table: list[dict[str, Any]] = []
+    for method in ctx.cfg.methods:
+        for cand in candidates:
+            tm = train_fusion_model(
+                method, ctx.data.features, y, dev.train, dev.val, cand, seed, ctx.device
+            )
+            probs = predict_proba(tm.model, ctx.data.features, dev.val, ctx.device)
+            val_acc = float((probs.argmax(1) == y[dev.val]).mean())
+            table.append(
+                {
+                    "method": method,
+                    "candidate": cand.to_dict(),
+                    "val_loss": tm.best_selection_loss,
+                    "val_acc": val_acc,
+                    "best_epoch": tm.best_epoch,
+                }
+            )
+            score = tm.best_selection_loss if criterion == "val_loss" else -val_acc
+            if method not in best_score or score < best_score[method]:
+                best_score[method] = score
+                winners[method] = cand
+                trained[method] = tm
+        chosen = winners[method]
+        print(
+            f"  search {method:10s}: {len(candidates)} kandidat -> "
+            f"d_branch {chosen.d_branch}, d_fusion {chosen.d_fusion}, hidden {chosen.hidden}, "
+            f"lr {chosen.lr} (val {criterion} {best_score[method]:.4f})"
+        )
+    payload = {
+        "search": {"criterion": criterion, "grid": [c.to_dict() for c in candidates]},
+        "selection": {m: winners[m].to_dict() for m in ctx.cfg.methods},
+        "table": table,
+    }
+    return winners, trained, payload
+
+
+def _train_full_models(
+    ctx: Context, seed: int
+) -> tuple[dict[str, TrainConfig], dict[str, TrainedModel], dict[str, Any]]:
+    """TrainConfig + model Full per metode (dengan training search bila dikonfigurasi)."""
+    if ctx.cfg.search and (ctx.cfg.search.get("training")):
+        return _run_training_search(ctx, seed)
+    dev = ctx.dev
+    cfgs = {m: ctx.cfg.training for m in ctx.cfg.methods}
+    trained = {
+        m: train_fusion_model(
+            m, ctx.data.features, ctx.data.y, dev.train, dev.val, cfgs[m], seed, ctx.device
+        )
+        for m in ctx.cfg.methods
+    }
+    payload = {
+        "search": None,
+        "selection": {m: cfgs[m].to_dict() for m in ctx.cfg.methods},
+        "table": [],
+    }
+    return cfgs, trained, payload
+
+
+def load_method_configs(ctx: Context, full_manifest: dict[str, Any]) -> dict[str, TrainConfig]:
+    """Baca TrainConfig beku per metode dari run Full.
+
+    Dipakai ``oof`` dan ``test`` agar arsitektur model saat memuat checkpoint sama dengan saat
+    melatih (penting bila training search memilih d_branch/d_fusion/hidden berbeda per metode).
+    """
+    path = manifest_path(full_manifest, "files", "training_selection", ctx.base)
+    payload = json.loads(path.read_text())
+    selection = payload["selection"]
+    return {m: TrainConfig.from_dict(selection[m]) for m in ctx.cfg.methods}
+
+
 # ------------------------------------------------------------------------------------- T3: full
 
 
 def stage_full(ctx: Context, seed: int) -> dict[str, Any]:
     identity = ctx.identity("full", seed)
     dev = ctx.dev
+    run_dir = ctx.run_dir(identity)
     ckpt_dir = ctx.path("checkpoints", identity["run_id"], "full")
-    val_dir = ctx.run_dir(identity) / "full_val"
+    val_dir = run_dir / "full_val"
 
     def produce() -> tuple[dict[str, Path], dict[str, Path]]:
         files: dict[str, Path] = {}
         reference = (ctx.notebook_reference or {}).get("best_val_loss", {})
+        cfgs, trained, selection_payload = _train_full_models(ctx, seed)
+        files["training_selection"] = _write_json(
+            run_dir / "training_selection" / f"seed{seed}.json",
+            {
+                **{k: identity[k] for k in ("dataset_id", "run_id", "seed")},
+                **selection_payload,
+            },
+        )
         for method in ctx.cfg.methods:
-            tm = train_fusion_model(
-                method,
-                ctx.data.features,
-                ctx.data.y,
-                dev.train,
-                dev.val,
-                ctx.cfg.training,
-                seed,
-                ctx.device,
-            )
+            tm = trained[method]
             ckpt = ckpt_dir / f"{method}_seed{seed}.pt"
             ckpt.parent.mkdir(parents=True, exist_ok=True)
             torch.save(tm.model.state_dict(), ckpt)
@@ -354,6 +507,7 @@ def stage_full(ctx: Context, seed: int) -> dict[str, Any]:
             payload = {
                 **{k: identity[k] for k in ("dataset_id", "run_id", "seed")},
                 "method": method,
+                "training_config": cfgs[method].to_dict(),
                 "best_val_loss": tm.best_selection_loss,
                 "best_epoch": tm.best_epoch,
                 "epochs_run": tm.epochs_run,
@@ -379,7 +533,9 @@ def stage_full(ctx: Context, seed: int) -> dict[str, Any]:
 # -------------------------------------------------------------------------------------- T4: oof
 
 
-def compute_oof(ctx: Context, seed: int) -> dict[str, np.ndarray]:
+def compute_oof(
+    ctx: Context, seed: int, method_configs: Mapping[str, TrainConfig]
+) -> dict[str, np.ndarray]:
     """Confidence OOF di train. Fold f: optimasi di inner-train, checkpoint di inner-val (dari
     bagian latih fold f), prediksi di fold f. Val global & test tidak dipakai (GMM-002)."""
     dev = ctx.dev
@@ -402,7 +558,14 @@ def compute_oof(ctx: Context, seed: int) -> dict[str, np.ndarray]:
         opt_idx, sel_idx = np.sort(opt_idx), np.sort(sel_idx)
         for j, method in enumerate(ctx.cfg.methods):
             tm = train_fusion_model(
-                method, ctx.data.features, y, opt_idx, sel_idx, ctx.cfg.training, seed, ctx.device
+                method,
+                ctx.data.features,
+                y,
+                opt_idx,
+                sel_idx,
+                method_configs[method],
+                seed,
+                ctx.device,
             )
             probs = predict_proba(tm.model, ctx.data.features, hold_idx, ctx.device)
             conf_oof[hold_pos, j] = true_class_confidence(probs, y[hold_idx])
@@ -442,12 +605,13 @@ def check_oof_provenance(arrays: dict[str, np.ndarray], dev: DevSplit) -> None:
 def stage_oof(ctx: Context, seed: int) -> dict[str, Any]:
     identity = ctx.identity("oof", seed)
     full = _load_upstream(ctx, "full", seed)
+    method_configs = load_method_configs(ctx, full)
     out_dir = ctx.path("processed", identity["run_id"], "router", f"seed{seed}")
     dev = ctx.dev
 
     def produce() -> tuple[dict[str, Path], dict[str, Path]]:
         seed_everything(seed)
-        arrays = compute_oof(ctx, seed)
+        arrays = compute_oof(ctx, seed, method_configs)
         check_oof_provenance(arrays, dev)
         y_val = ctx.data.y[dev.val]
         n_methods = len(ctx.cfg.methods)
@@ -458,7 +622,10 @@ def stage_oof(ctx: Context, seed: int) -> dict[str, Any]:
         for j, method in enumerate(ctx.cfg.methods):
             path = manifest_path(full, "files", f"checkpoint_{method}", ctx.base)
             probs = predict_proba(
-                _load_full_model(ctx, path, method), ctx.data.features, dev.val, ctx.device
+                _load_full_model(ctx, path, method, method_configs[method]),
+                ctx.data.features,
+                dev.val,
+                ctx.device,
             )
             conf_val[:, j] = true_class_confidence(probs, y_val)
             pred_val[j] = probs.argmax(1)
@@ -522,6 +689,37 @@ def stage_select(ctx: Context, seed: int) -> dict[str, Any]:
     return _run_stage(ctx, identity, [model_dir], produce)
 
 
+def _featurizer_candidates(ctx: Context) -> list[FeaturizerCandidate]:
+    """Kandidat featurizer dari config: ``router.featurizers`` (default ``[gmm]``).
+
+    Blok config untuk kind ``gmm`` = ``cfg.gmm``; kind lain dibaca dari ``cfg.router[kind]``.
+    """
+    kinds = ctx.cfg.router.get("featurizers") or ["gmm"]
+    out: list[FeaturizerCandidate] = []
+    for kind in kinds:
+        if kind not in FEATURIZER_REGISTRY:
+            raise KeyError(f"featurizer '{kind}' tidak dikenal; ada: {sorted(FEATURIZER_REGISTRY)}")
+        block = ctx.cfg.gmm if kind == "gmm" else ctx.cfg.router.get(kind, {})
+        specs = FEATURIZER_REGISTRY[kind].grid(block)
+        out.extend(FeaturizerCandidate(kind, spec) for spec in specs)
+    return out
+
+
+def _head_candidates(ctx: Context) -> list[HeadCandidate]:
+    """Kandidat head dari config: ``router.heads`` (default ``[mlp]``).
+
+    Blok config untuk kind ``mlp`` = ``cfg.router``; kind lain dari ``cfg.router[kind]``.
+    """
+    kinds = ctx.cfg.router.get("heads") or ["mlp"]
+    out: list[HeadCandidate] = []
+    for kind in kinds:
+        if kind not in HEAD_REGISTRY:
+            raise KeyError(f"head '{kind}' tidak dikenal; ada: {sorted(HEAD_REGISTRY)}")
+        block = ctx.cfg.router if kind == "mlp" else ctx.cfg.router.get(kind, {})
+        out.extend(HeadCandidate(kind, spec) for spec in HEAD_REGISTRY[kind].grid(block))
+    return out
+
+
 def _produce_select(
     ctx: Context,
     seed: int,
@@ -538,20 +736,20 @@ def _produce_select(
     x_train = stack_modalities(ctx.data.features, dev.train)
     x_val = stack_modalities(ctx.data.features, dev.val)
 
-    gmm_configs = gmm_grid(ctx.cfg.gmm)
-    router_configs = router_grid(ctx.cfg.router)
-    gmm_opts = {k: ctx.cfg.gmm[k] for k in ("n_init", "max_iter", "reg_covar")}
-    featurizers: dict[GMMConfig, GMMFeaturizer] = {}
-    posteriors: dict[GMMConfig, tuple[np.ndarray, np.ndarray]] = {}
-    for g in gmm_configs:
-        fz = GMMFeaturizer(g, seed, **gmm_opts).fit(x_train)
-        featurizers[g] = fz
-        posteriors[g] = (fz.transform(x_train), fz.transform(x_val))
+    featurizer_candidates = _featurizer_candidates(ctx)
+    head_candidates = _head_candidates(ctx)
+    featurizers: dict[FeaturizerCandidate, RouterFeaturizer] = {}
+    posteriors: dict[FeaturizerCandidate, tuple[np.ndarray, np.ndarray]] = {}
+    for fc in featurizer_candidates:
+        opts = ctx.cfg.gmm if fc.kind == "gmm" else ctx.cfg.router.get(fc.kind, {})
+        fz = build_featurizer(fc, seed, opts).fit(x_train)
+        featurizers[fc] = fz
+        posteriors[fc] = (fz.transform(x_train), fz.transform(x_val))
 
     common = dict(
         posteriors=posteriors,
-        gmm_configs=gmm_configs,
-        router_configs=router_configs,
+        featurizer_candidates=featurizer_candidates,
+        head_candidates=head_candidates,
         y_router_val=arrays["y_router_val"],
         pred_val=arrays["pred_val"],
         y_val=y_val,
@@ -565,18 +763,24 @@ def _produce_select(
     )
 
     n_methods = len(ctx.cfg.methods)
-    routes_val = predict_routes(sel.model, posteriors[sel.gmm][1])
+    routes_val = predict_routes(sel.model, posteriors[sel.featurizer][1])
     majority = int(np.bincount(arrays["y_router_train"], minlength=n_methods).argmax())
     global_val_acc = {
         m: float((arrays["pred_val"][j] == y_val).mean()) for j, m in enumerate(ctx.cfg.methods)
     }
+    selected: dict[str, Any] = {
+        "featurizer": sel.featurizer.to_dict(),
+        "head": sel.head.to_dict(),
+        "rule": SELECTION_RULE,
+    }
+    # Kunci gaya lama untuk skrip laporan/diagnosis Amazon (kind default).
+    if sel.featurizer.kind == "gmm":
+        selected["gmm"] = sel.featurizer.to_dict()["spec"]
+    if sel.head.kind == "mlp":
+        selected["router"] = sel.head.to_dict()["spec"]
     result = {
         **{k: identity[k] for k in ("dataset_id", "run_id", "seed", "upstream")},
-        "selected": {
-            "gmm": vars(sel.gmm),
-            "router": sel.router.to_dict(),
-            "rule": SELECTION_RULE,
-        },
+        "selected": selected,
         "val": {
             "n": len(y_val),
             "dynamic_acc": sel.val_dynamic_acc,
@@ -618,13 +822,13 @@ def _produce_select(
     model_dir.mkdir(parents=True, exist_ok=True)
     featurizer_path = model_dir / "featurizer.pkl"
     with open(featurizer_path, "wb") as f:
-        pickle.dump(featurizers[sel.gmm], f)
+        pickle.dump(featurizers[sel.featurizer], f)
     router_path = model_dir / "router.pt"
     torch.save(sel.model.state_dict(), router_path)
     result_path = _write_json(run_dir / "router_selection" / f"seed{seed}.json", result)
     perm = result["permutation"]["dynamic_acc"]
     print(
-        f"  terpilih {vars(sel.gmm)} {sel.router.hidden}/{sel.router.class_weight}: "
+        f"  terpilih {sel.featurizer.to_dict()} {sel.head.to_dict()}: "
         f"val Dynamic {sel.val_dynamic_acc:.4f}, router {sel.val_router_acc:.4f}; "
         f"global val {global_val_acc}; permutasi p={perm['p_value']}"
     )
@@ -650,6 +854,7 @@ def stage_test(ctx: Context, seed: int) -> dict[str, Any]:
     select = _load_upstream(ctx, "select", seed)
     _same_checkpoints(full, oof, ctx.cfg.methods)
     _same_checkpoints(full, select, ctx.cfg.methods)
+    method_configs = load_method_configs(ctx, full)
     run_dir = ctx.run_dir(identity)
 
     def produce() -> tuple[dict[str, Path], dict[str, Path]]:
@@ -667,16 +872,20 @@ def stage_test(ctx: Context, seed: int) -> dict[str, Any]:
         for j, m in enumerate(methods):
             path = manifest_path(full, "files", f"checkpoint_{m}", ctx.base)
             probs = predict_proba(
-                _load_full_model(ctx, path, m), ctx.data.features, test_idx, ctx.device
+                _load_full_model(ctx, path, m, method_configs[m]),
+                ctx.data.features,
+                test_idx,
+                ctx.device,
             )
             preds[j], prob_all[j] = probs.argmax(1), probs
             conf_test[:, j] = true_class_confidence(probs, y_test)
 
         with open(manifest_path(select, "files", "featurizer", ctx.base), "rb") as f:
-            featurizer: GMMFeaturizer = pickle.load(f)  # artefak sendiri, hash diverifikasi
-        router_cfg = RouterConfig(**selection["selected"]["router"])
-        router = RouterMLP(
-            featurizer.cfg.n_components, router_cfg.hidden, n_methods, router_cfg.dropout
+            featurizer: RouterFeaturizer = pickle.load(f)  # artefak sendiri, hash diverifikasi
+        head_sel = selection["selected"]["head"]
+        head_type = HEAD_REGISTRY[head_sel["kind"]]
+        router = head_type.build(
+            head_type.spec_from_dict(head_sel["spec"]), featurizer.n_features, n_methods
         )
         router.load_state_dict(
             torch.load(manifest_path(select, "files", "router", ctx.base), weights_only=True)
@@ -892,6 +1101,19 @@ def summarize(
 STAGE_FUNCS = {"full": stage_full, "oof": stage_oof, "select": stage_select, "test": stage_test}
 
 
+def run_dev(ctx: Context, seeds: Sequence[int]) -> None:
+    """Tahap T3–T6 (``full`` + ``oof`` + ``select``) untuk tiap seed. **Tidak** menyentuh test."""
+    for seed in seeds:
+        for stage in ("full", "oof", "select"):
+            STAGE_FUNCS[stage](ctx, seed)
+
+
+def run_test(ctx: Context, seeds: Sequence[int]) -> None:
+    """Tahap T7 (``test``) untuk tiap seed. Menyentuh test; sekali setelah A–D beku."""
+    for seed in seeds:
+        stage_test(ctx, seed)
+
+
 def build_context(config_path: Path, base: Path | None = None) -> Context:
     base = base or Path.cwd()
     cfg = ExperimentConfig.from_yaml(config_path)
@@ -900,6 +1122,47 @@ def build_context(config_path: Path, base: Path | None = None) -> Context:
     data_cfg = DataConfig.from_yaml(base / cfg.data_config, base)
     data, split, split_sha = prepare(data_cfg)
     return Context(cfg, data, split, split_sha, base, data_cfg.notebook_reference)
+
+
+def context_from_arrays(
+    cfg: ExperimentConfig,
+    data: MultimodalData,
+    *,
+    split: Split | None = None,
+    split_seed: int = 42,
+    test_size: float = 0.2,
+    val_size: float = 0.2,
+    base: Path | None = None,
+    split_params: Mapping[str, Any] | None = None,
+) -> Context:
+    """Bangun ``Context`` dari array in-memory (tanpa loader Amazon) untuk alur BYOE/notebook.
+
+    ``split`` opsional: pakai split eksternal (mis. split resmi MOSEI via ``split_from_column``);
+    bila None, dibuat dengan resep Amazon. Disimpan/diverifikasi di
+    ``base / cfg.paths["processed"] / dataset_id / split.json`` (idempoten). ``split_params``
+    dicatat di split.json (mis. asal split) dan masuk ke ``split_sha256``.
+    """
+    base = base or Path.cwd()
+    if split is None:
+        split = make_split(data.y, seed=split_seed, test_size=test_size, val_size=val_size)
+    check_split(split, data.n)
+    params: Mapping[str, Any] = (
+        split_params
+        if split_params is not None
+        else {"seed": split_seed, "test_size": test_size, "val_size": val_size}
+    )
+    path = base / cfg.paths["processed"] / data.dataset_id / "split.json"
+    if path.exists():
+        existing, split_sha = load_split(path, data)
+        for part in ("train", "val", "test"):
+            if not np.array_equal(getattr(existing, part), getattr(split, part)):
+                raise ArtifactError(
+                    f"split.json bagian '{part}' berbeda dari split yang diberikan"
+                )
+        split = existing
+    else:
+        split_sha = save_split(split, data, params, path)
+    return Context(cfg, data, split, split_sha, base)
 
 
 def main() -> None:

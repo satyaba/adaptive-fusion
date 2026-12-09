@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
-import fcntl
 import importlib.util
 import json
 import sys
 from dataclasses import replace
 from pathlib import Path
+
+try:  # POSIX; di Windows tidak ada (tes inode/flock dilewati)
+    import fcntl
+except ImportError:  # pragma: no cover - platform Windows
+    fcntl = None
 
 import numpy as np
 import pytest
@@ -268,6 +272,7 @@ def test_run_lock_blocks_concurrent_stage(pipeline):
     assert not list(ctx.run_dir(identity).glob(".*.tmp"))
 
 
+@pytest.mark.skipif(fcntl is None, reason="semantik flock/inode hanya POSIX")
 def test_lock_file_kept_so_paused_opener_cannot_lock_stale_inode(pipeline):
     """REV-009: B membuka file kunci lalu tertunda; A melepas; C mengunci; B harus gagal."""
     ctx, _, _ = pipeline

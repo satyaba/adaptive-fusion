@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
+from itertools import product
 from typing import Any
 
 import numpy as np
 import torch
 from torch import nn
+
+from adaptive_fusion.router.heads import register_head
 
 
 @dataclass(frozen=True)
@@ -93,3 +97,35 @@ def train_router(
 def predict_routes(model: RouterMLP, posteriors: np.ndarray) -> np.ndarray:
     model.eval()
     return model(torch.as_tensor(posteriors)).argmax(dim=1).numpy().astype(np.int64)
+
+
+def router_grid(cfg: Mapping[str, Any]) -> list[RouterConfig]:
+    """Grid konfigurasi MLP dari blok config ``router`` (hidden × class_weight, sisanya tetap)."""
+    fixed = {k: cfg[k] for k in ("dropout", "lr", "weight_decay", "max_epochs", "patience")}
+    return [
+        RouterConfig(hidden=int(h), class_weight=str(w), **fixed)
+        for h, w in product(cfg["hidden"], cfg["class_weight"])
+    ]
+
+
+register_head(
+    "mlp",
+    grid=router_grid,
+    train=lambda spec, p_tr, y_tr, p_va, y_va, seed, n_methods: train_router(
+        p_tr, y_tr, p_va, y_va, spec, seed, n_methods
+    ),
+    build=lambda spec, n_features, n_methods: RouterMLP(
+        n_features, spec.hidden, n_methods, spec.dropout
+    ),
+    spec_from_dict=lambda d: RouterConfig(**d),
+)
+
+
+__all__ = [
+    "RouterConfig",
+    "RouterMLP",
+    "class_weights",
+    "predict_routes",
+    "router_grid",
+    "train_router",
+]
