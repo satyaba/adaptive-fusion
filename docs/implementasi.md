@@ -155,7 +155,7 @@ base/ (= paths[kind] relatif ke base)
   results/<run_id>/{full_val,training_selection,router_selection,gmm_router}/*.json
   results/<dataset_id>/gmm_router_summary.json
   checkpoints/<run_id>/full/<method>_seed<s>.pt
-  hasil/<run_id>/manifest.json                            # identity + files + inputs (hash)
+  results/<run_id>/manifest.json                          # identity + files + inputs (hash)
 ```
 
 Aturan kebocoran yang ditegakkan kode: scaler/PCA/GMM fit di train; label router train dari OOF;
