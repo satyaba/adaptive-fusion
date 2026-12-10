@@ -1,6 +1,6 @@
 """Parity T2: fusion repo = kelas notebook (Bagian 7) bila bobotnya sama, pada fixture sintetis.
 
-Kelas referensi di bawah disalin dari ``adaptive_fusion new.ipynb`` (sel 40).
+Kelas referensi di bawah disalin dari notebook Fase 1 (tidak disertakan di repo).
 """
 
 from __future__ import annotations

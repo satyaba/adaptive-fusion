@@ -1,8 +1,9 @@
-# Konteks: Notebook Fase 1 (`adaptive_fusion new.ipynb`)
+# Konteks: Notebook Fase 1
 
 > Ringkasan pekerjaan teman tim di notebook Colab. Ini **titik awal** eksperimen GMM router
-> (`docs/spec-gmm-router.md`). Angka di sini dikutip dari output notebook sebagai **referensi**,
-> belum direproduksi di repo, jadi jangan dipakai di laporan (aturan 6 `AGENTS.md`).
+> (`docs/spec-gmm-router.md`). Notebook aslinya **tidak disertakan** di repo ini (referensi tim);
+> angka di sini dikutip dari output notebook sebagai **referensi**, belum direproduksi di repo, jadi
+> jangan dipakai di laporan (aturan 6 `AGENTS.md`).
 
 ## Pipeline notebook (Bagian 1–10)
 

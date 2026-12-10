@@ -1,6 +1,6 @@
 """Fase 1 (dataset penuh): review Amazon Reviews 2023 yang punya gambar → CSV + embedding.
 
-Mengikuti notebook ``adaptive_fusion new.ipynb`` Bagian 2–5:
+Mengikuti prosedur notebook Fase 1 Bagian 2–5:
 - baris = review dengan ``images`` tidak kosong (urutan file), label dari ``rating``;
   default SEMUA review bergambar; ``--sample-n`` mengambil sampel acak seragam (kategori besar);
 - gambar = gambar pertama (``small_image_url``) → DINOv2-base CLS (768-d); gagal unduh → NaN;
