@@ -128,9 +128,9 @@ arsitektur terpilih). P2 selesai (registry featurizer `router/featurizers.py` + 
 `router/heads.py`; `gmm`/`mlp` terdaftar; `select`/`test` lewat registry; skema JSON lama
 `selected.gmm`/`selected.router` dipertahankan untuk skrip laporan; 88 tes lulus). P3 selesai
 (notebook `notebooks/dataset_agnostic_gmm_router.ipynb` + helper `run_dev`/`run_test`; dieksekusi
-end-to-end pada data sintetis). P4 sebagian: dukungan **split eksternal** (`split_from_column`,
-`context_from_arrays(split=..., split_params=...)`) + notebook `SPLIT` ditambahkan; menunggu file
-MOSEI disalin; P5 belum.
+end-to-end pada data sintetis). P4 selesai (split eksternal + notebook `SPLIT`; run MOSEI di Colab
+via `configs/byoe/mosei_colab.yaml`; `scripts/compare_mosei.py`; `docs/eksperimen/EXP-005-mosei.md`).
+P5 sebagian (dokumen alur + EXP-005; contoh dataset "hello world" belum).
 
 ## 8. Checklist kebocoran (wajib dicek reviewer)
 
