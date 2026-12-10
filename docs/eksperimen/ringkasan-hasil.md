@@ -4,6 +4,41 @@ Rekap lintas dataset untuk metode **GMM-based fusion router (Dynamic Fusion)** v
 Tabel dihasilkan otomatis oleh `scripts/paper_results.py` → `results/paper_results.md` +
 `results/paper_results.csv` dari `gmm_router_summary.json` tiap dataset (aturan 6 `AGENTS.md`).
 
+## Cara membaca
+
+- Baris **Global ...** = baseline: satu operator fusion untuk semua sampel.
+- Baris **Dynamic** = metode usulan: router memilih operator per sampel.
+- Pertanyaan utama: apakah Dynamic mengalahkan **Global terbaik (by val)** dan mendekati **Oracle**,
+  dan apakah ia berbeda dari **router mayoritas** (kalau sama, router tidak belajar apa-apa).
+- Semua angka = test set, mean ± std antar 3 seed.
+
+## Istilah
+
+| Istilah | Arti |
+|---|---|
+| Accuracy | proporsi prediksi benar pada test set. |
+| F1 (kelas positif) | harmonic mean precision dan recall untuk kelas positif. |
+| ROC-AUC | kualitas ranking probabilitas; 0.5 = acak, 1.0 = sempurna. |
+| Global Fusion | satu operator fusion yang sama dipakai untuk semua sampel (baseline). |
+| mean / concat / cross_attn | tiga operator penggabungan modalitas yang dibandingkan. |
+| cross_attn | query = satu modalitas, key/value = sisanya (self-attention). |
+| Global terbaik (by val) | operator global dengan akurasi validasi tertinggi; dipilih di val. |
+| Dynamic Fusion (GMM+MLP) | metode usulan: router memilih operator terbaik per sampel. |
+| GMM | Gaussian Mixture Model; posterior cluster per sampel jadi sinyal routing. |
+| MLP router | jaringan kecil: sinyal routing → pilihan salah satu operator. |
+| Label router (OOF) | target router: operator dengan P(kelas benar) tertinggi, dihitung out-of-fold. |
+| OOF (out-of-fold) | prediksi dari model yang tidak melihat sampel itu saat latih (anti-kebocoran). |
+| Router mayoritas | baseline selalu memilih operator terbanyak; jika Dynamic ~ ini, router tak belajar. |
+| Router acak | baseline memilih operator acak per sampel. |
+| Oracle | batas atas: pilih operator yang benar bila ada; memakai label test (bukan pembanding adil). |
+| Oracle gap | oracle − akurasi baris = ruang perbaikan teoretis yang belum terambil. |
+| Dynamic − Global terbaik | selisih akurasi; positif berarti Dynamic menang. |
+| McNemar | uji pasangan pada sampel yang tidak sepakat; p kecil (dan b>c) = beda signifikan. |
+| b / c (McNemar) | b = benar di Dynamic salah di Global; c = sebaliknya. |
+| seed | nomor inisialisasi acak; 3 seed dilaporkan sebagai mean ± std. |
+| Kontrol permutasi | uji null: acak label router lalu ulangi seleksi (lihat `router_selection/seed*.json`). |
+| val / test | val untuk memilih keputusan; test dievaluasi sekali di akhir. |
+
 ## Dataset yang disertakan
 
 | Dataset | Eksperimen | Status | Sumber ringkasan |

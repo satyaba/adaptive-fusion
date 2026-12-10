@@ -2,6 +2,38 @@
 
 Dibuat otomatis oleh `scripts/paper_results.py` dari `gmm_router_summary.json` tiap dataset (aturan 6 `AGENTS.md`).
 
+## Cara membaca
+
+Baris **Global ...** = baseline (satu operator untuk semua sampel); baris **Dynamic** = metode usulan (router per sampel). Pertanyaan utama: apakah Dynamic mengalahkan **Global terbaik (by val)** dan mendekati **Oracle**, dan apakah ia berbeda dari **router mayoritas** (kalau sama, router tidak belajar apa-apa). Semua angka dihitung pada test set, dilaporkan sebagai mean ± std antar 3 seed.
+
+## Istilah
+
+| Istilah | Arti |
+|---|---|
+| Accuracy | proporsi prediksi benar pada test set. |
+| F1 (kelas positif) | harmonic mean precision dan recall kelas positif. |
+| ROC-AUC | kualitas ranking probabilitas; 0.5 = acak, 1.0 = sempurna. |
+| Global Fusion | satu operator fusion untuk semua sampel (baseline). |
+| mean / concat / cross_attn | tiga operator penggabungan modalitas. |
+| cross_attn | query = satu modalitas, key/value = sisanya. |
+| Global terbaik (by val) | operator global paling akurat di val (dipilih di val). |
+| Dynamic Fusion (GMM+MLP) | metode usulan: router memilih operator per sampel. |
+| GMM | Gaussian Mixture Model; posterior cluster jadi sinyal routing. |
+| MLP router | jaringan kecil: sinyal routing -> pilihan operator. |
+| Label router (OOF) | target router: operator dengan P(kelas benar) tertinggi. |
+| OOF (out-of-fold) | prediksi model yang tak melihat sampel itu saat latih. |
+| Router mayoritas | baseline: selalu pilih operator terbanyak. |
+| Router acak | baseline: pilih operator acak per sampel. |
+| Oracle | batas atas: pilih operator yang benar bila ada (pakai label test). |
+| Oracle gap | oracle - akurasi baris = ruang perbaikan teoretis. |
+| Dynamic - Global terbaik | selisih akurasi; positif = Dynamic menang. |
+| McNemar | uji pasangan pada sampel yang tidak sepakat; p kecil = beda. |
+| b / c (McNemar) | b = benar di Dynamic salah di Global; c = sebaliknya. |
+| seed | nomor inisialisasi acak; 3 seed -> mean ± std. |
+| mean ± std | rata-rata dan simpangan baku antar seed (stabilitas). |
+| Kontrol permutasi | uji null: acak label router lalu ulangi seleksi. |
+| val / test | val untuk memilih; test dievaluasi sekali di akhir. |
+
 ## Accuracy (test, mean ± std antar 3 seed)
 
 | Baris | Clothing 85k | Electronics 85k | MOSEI |
