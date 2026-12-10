@@ -1,4 +1,4 @@
-.PHONY: setup test lint data router-dev router-test data-full router-dev-full router-test-full \
+.PHONY: setup test lint paper-results data router-dev router-test data-full router-dev-full router-test-full \
 	data-clothing router-dev-clothing router-test-clothing \
 	data-electronics router-dev-electronics router-test-electronics
 
@@ -14,6 +14,9 @@ test:   ## Jalankan semua tes
 
 lint:   ## Cek gaya kode
 	python -m ruff check .
+
+paper-results:  ## Rekap tabel hasil paper (Clothing/Electronics/MOSEI) dari results/
+	python scripts/paper_results.py
 
 data:   ## Ekstrak artefak notebook dari zip ke data/raw + buat split
 	python -m adaptive_fusion.data.amazon --config $(DATA_CONFIG) $(if $(ZIP),--extract-zip "$(ZIP)")
