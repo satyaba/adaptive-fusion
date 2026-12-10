@@ -1,6 +1,6 @@
 # Alur Proyek (versi sederhana)
 
-> Penjelasan ringan untuk anggota tim yang belum mengikuti detail teknis. Untuk angka lengkap lihat
+> Penjelasan ringan workflow. Untuk angka lengkap lihat
 > `docs/eksperimen/ringkasan-hasil.md` dan `results/paper_results.md`; untuk spesifikasi ketat lihat
 > `docs/spec-gmm-router.md`.
 
