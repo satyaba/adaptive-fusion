@@ -1,6 +1,14 @@
 # adaptive-fusion
 
-Template riset **metode fusion**. Kodenya dibangun dengan bantuan AI (Claude Code) dan dikerjakan bersama tim dalam 5 fase.
+Riset **metode fusion** untuk klasifikasi multimodal. Pertanyaan: apakah memilih operator fusion
+**per sampel** (*Dynamic Fusion*, lewat GMM router) mengalahkan **satu** operator untuk semua sampel
+(*Global Fusion*)? Kodenya dibangun dengan bantuan AI (Claude Code) dan dikerjakan bersama tim dalam
+5 fase.
+
+- Alur & intuisi keputusan: [`docs/alur-proyek.md`](docs/alur-proyek.md)
+- Panduan teknis (implementasi): [`docs/implementasi.md`](docs/implementasi.md)
+- Spesifikasi GMM router + tugas T1–T7: [`docs/spec-gmm-router.md`](docs/spec-gmm-router.md)
+- Hasil eksperimen: [`docs/eksperimen/`](docs/eksperimen/) dan [`results/paper_results.md`](results/paper_results.md)
 
 ---
 
@@ -68,6 +76,55 @@ Lalu buat **Pull Request** di GitHub. Tulis di deskripsinya bagian mana yang dib
 
 ---
 
+## Menjalankan dengan Embedding Sendiri (BYOE)
+
+Alur yang sama bisa dijalankan pada dataset apa pun yang sudah punya **embedding siap pakai**
+(*bring-your-own-embeddings*), tidak harus Amazon. Sediakan per modalitas `.npy`/`.npz` + label
+(`.npy` atau kolom CSV), lalu pilih:
+
+- **Notebook** (interaktif): [`notebooks/dataset_agnostic_gmm_router.ipynb`](notebooks/dataset_agnostic_gmm_router.ipynb)
+  — cell config → ingest → split → dev (train/val) → test → tampilan.
+- **CLI**: [`scripts/run_byoe.py`](scripts/run_byoe.py) dengan config di [`configs/byoe/`](configs/byoe/):
+
+  ```bash
+  python scripts/run_byoe.py --config configs/byoe/mosei.yaml            # dev + test + rekap
+  python scripts/run_byoe.py --config configs/byoe/mosei.yaml --stage dev  # train/val saja
+  python scripts/run_byoe.py --config configs/byoe/mosei.yaml --quick     # smoke: 1 seed, kecil
+  ```
+
+Config menentukan: `features` (path per modalitas; `.npz` pakai `key`), `labels` (path + `column` +
+`min_rating` untuk ambang biner), `split` opsional (kolom `train`/`val`/`test` resmi dataset), dan blok
+`experiment` (`methods`, `seeds`, `training`, `gmm`, `router`, `permutation`, `search` opsional).
+
+Output ditulis ke `base` (dari config atau `--base`): `processed/` (split), `results/` (hasil + rekap),
+`checkpoints/`. **Hanya tahap `test` yang menyentuh test set.** Detail + contoh MOSEI:
+[`docs/notebook-dataset-agnostic.md`](docs/notebook-dataset-agnostic.md).
+
+### Contoh di Google Colab
+
+Data (embedding/label) dibaca dari Google Drive; artefak run ditulis ke Drive agar persisten. Contoh
+config: [`configs/byoe/mosei_colab.yaml`](configs/byoe/mosei_colab.yaml) (sunting path-nya sesuai Drive kamu).
+
+```python
+# 1. Ambil kode (repo sudah di-push)
+!git clone https://github.com/satyaba/adaptive-fusion /content/adaptive-fusion
+%cd /content/adaptive-fusion
+!pip install -e .                     # torch/sklearn/pandas sudah ada di Colab
+
+# 2. Mount Google Drive (data ada di sana)
+from google.colab import drive
+drive.mount('/content/drive')
+
+# 3. Jalankan: dev (train/val) + test + rekap; output ke Drive
+!python scripts/run_byoe.py --config configs/byoe/mosei_colab.yaml
+```
+
+Ganti path di `configs/byoe/mosei_colab.yaml` (`features` / `labels` / `split` / `base`) sesuai lokasi
+Drive. Hasil akhir: `<base>/results/<dataset_id>/gmm_router_summary.json`. Tambahkan `--quick` untuk
+smoke test cepat, atau `--base /content/drive/.../folder_lain` untuk mengarahkan output ke tempat lain.
+
+---
+
 ## Tips Supaya Hasil AI Bagus
 
 1. **Isi piagam riset dengan lengkap dulu.** AI bekerja jauh lebih baik jika tahu tujuan risetnya.
@@ -90,6 +147,8 @@ Lalu buat **Pull Request** di GitHub. Tulis di deskripsinya bagian mana yang dib
 | `make router-test` | GMM router T7 + rekap. **Menyentuh test set**; jalankan sekali setelah kode lolos inspeksi |
 | `make data-full` | Dataset penuh: semua 84.949 review Appliances bergambar → unduh gambar + encode DINOv2/BGE (butuh GPU, internet, `pip install -e ".[features]"`) |
 | `make router-dev-full` / `make router-test-full` | Sama seperti di atas, untuk dataset penuh |
+| `python scripts/run_byoe.py --config configs/byoe/<x>.yaml` | Alur BYOE (embedding sendiri): dev + test + rekap; tambah `--stage dev` atau `--quick` |
+| `make paper-results` | Rekap tabel hasil paper (Clothing/Electronics/MOSEI) dari `results/` |
 
 GPU NVIDIA seri RTX 50 butuh PyTorch CUDA 12.8:
 `pip install torch --index-url https://download.pytorch.org/whl/cu128` sebelum `make setup`.
@@ -112,6 +171,8 @@ docs/implementasi.md       panduan teknis: modul, tahap, artefak, cara menambah 
 docs/spec-gmm-router.md    spesifikasi GMM router + tugas T1–T7 (/gmm-router T<n>)
 docs/SOURCES.md            sumber rujukan template ini
 configs/                   pengaturan data & eksperimen
+configs/byoe/              config dataset BYOE (embedding sendiri; mis. mosei.yaml, mosei_colab.yaml)
+scripts/                   runner BYOE (run_byoe.py) + rekap paper (paper_results.py)
 notebooks/                 notebook dataset-agnostik (BYOE): notebooks/dataset_agnostic_gmm_router.ipynb
 data/raw/                  data asli (jangan diubah, tidak masuk git)
 data/processed/            data hasil olahan (tidak masuk git)
