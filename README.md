@@ -33,46 +33,6 @@ make test      # cek apakah semua berjalan normal (harus "passed")
 > Tidak punya GPU? Install PyTorch versi CPU dulu sebelum `make setup`:
 > `pip install torch --index-url https://download.pytorch.org/whl/cpu`
 
-### 2. Tulis ide riset kamu
-
-Buka **[`docs/ide.md`](docs/ide.md)** dan tulis ide kamu dengan bebas: ide metode, dataset, paper, atau pertanyaan. Tidak perlu rapi.
-
-Di Fase 0, AI akan membaca file ini dan membantu menyusunnya menjadi **piagam riset** (`docs/research-charter.md`) yang lebih terstruktur.
-
-### 3. Buka Claude Code
-
-```bash
-claude
-```
-
-Setelah terbuka, AI otomatis membaca aturan proyek (`AGENTS.md`). Kamu tinggal mengetik perintah fase.
-
-### 4. Kerjakan fase satu per satu
-
-Ketik perintah di bawah ini di dalam Claude Code, **berurutan**:
-
-| Fase | Ketik ini | Apa yang terjadi |
-|---|---|---|
-| **0. Setup** | `/fase-0-setup` | AI membantu tim mengisi **piagam riset**: pertanyaan, dataset, metrik, baseline. AI hanya memberi usulan; tim yang memutuskan. |
-| **1. Data** | `/fase-1-data` | AI menyiapkan dataset: unduh, preprocessing, split train/val/test, dan tes data. |
-| **2. Ngoding** | `/fase-2-koding implementasi gated fusion` | AI menulis kode untuk **satu tugas**, lalu AI lain (`reviewer`) memeriksanya. Ulangi untuk tugas berikutnya. |
-| **3. Validasi** | `/fase-3-validasi` | AI memeriksa seluruh kode: mencari bug, kebocoran data, dan menjalankan sanity check. |
-| **4. Eksekusi** | `/fase-4-eksekusi EXP-001` | AI menjalankan eksperimen, merekap hasil, dan mengecek bahwa angka di laporan cocok dengan hasil asli. |
-
-**Kapan pindah ke fase berikutnya?** Buka checklist fase itu di [`docs/phases/`](docs/phases/). Jika semua sudah dicentang dan tim setuju, lanjut ke fase berikutnya.
-
-### 5. Simpan pekerjaan dan minta review tim
-
-Setiap selesai satu tugas:
-
-```bash
-git checkout -b fase-2/gated-fusion     # buat branch baru (format: fase-N/nama-tugas)
-git add .
-git commit -m "Tambah gated fusion"
-git push -u origin fase-2/gated-fusion
-```
-
-Lalu buat **Pull Request** di GitHub. Tulis di deskripsinya bagian mana yang dibuat AI, supaya anggota tim lain tahu apa yang perlu diperiksa.
 
 ---
 
