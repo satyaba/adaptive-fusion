@@ -107,6 +107,7 @@ docs/research-charter.md   piagam riset (diisi di Fase 0)
 docs/phases/               langkah & checklist tiap fase
 docs/eksperimen/           catatan tiap eksperimen (Fase 4)
 docs/konteks-notebook.md   ringkasan notebook Fase 1 (data, 3 fusion, analisis per-sampel)
+docs/alur-proyek.md        alur proyek versi sederhana + intuisi keputusan penting
 docs/spec-gmm-router.md    spesifikasi GMM router + tugas T1–T7 (/gmm-router T<n>)
 docs/SOURCES.md            sumber rujukan template ini
 configs/                   pengaturan data & eksperimen
